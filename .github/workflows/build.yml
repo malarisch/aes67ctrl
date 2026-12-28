@@ -16,8 +16,8 @@ jobs:
       matrix:
         include:
           - {os: ubuntu-22.04, name: linux-x86_64}
-          - {os: macos-15, name: macos-arm64}
-          - {os: macos-15-intel, name: macos-x86_64}
+          - {os: macos-15, name: macos-arm64, wheels: macosx_13_0_arm64}
+          - {os: macos-15-intel, name: macos-x86_64, wheels: macosx_13_0_x86_64}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -33,7 +33,26 @@ jobs:
             libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
 
       - run: pip install -r requirements.txt pyinstaller
+        if: runner.os != 'macOS'
+      # macOS: pip would take the packages for the system of the runner, and the newest PyQt6 and numpy
+      # for that do not start on an older one. The app is for macOS 13 and later (aes67ctrl.spec).
+      - name: Packages for macOS 13
+        if: runner.os == 'macOS'
+        run: |
+          pip install pyinstaller
+          pip install --platform ${{ matrix.wheels }} --only-binary=:all: \
+            --target "$(python -c 'import site; print(site.getsitepackages()[0])')" -r requirements.txt
+
       - run: pyinstaller aes67ctrl.spec
+
+      - name: Nothing in the app needs more than macOS 13
+        if: runner.os == 'macOS'
+        run: |
+          find dist/aes67ctrl.app -type f | while read -r f; do
+            otool -l "$f" 2>/dev/null | awk -v f="$f" '$1 == "minos" { split($2, v, "."); if (v[1] > 13) print $2, f }'
+          done | sort -u > newer.txt
+          cat newer.txt
+          [ ! -s newer.txt ]
 
       - name: Start it
         env:

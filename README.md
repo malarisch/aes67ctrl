@@ -21,8 +21,8 @@ needs, nothing has to be installed:
 | File | System |
 |---|---|
 | `aes67ctrl-linux-x86_64.tar.gz` | Linux, one executable |
-| `aes67ctrl-macos-arm64.zip` | macOS, Apple Silicon |
-| `aes67ctrl-macos-x86_64.zip` | macOS, Intel |
+| `aes67ctrl-macos-arm64.zip` | macOS 13 or later, Apple Silicon |
+| `aes67ctrl-macos-x86_64.zip` | macOS 13 or later, Intel |
 
 The macOS app is not signed with a developer ID, so macOS refuses to open it
 after a download. Take the quarantine mark off once:

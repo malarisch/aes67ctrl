@@ -11,6 +11,7 @@ if sys.platform == "darwin":
            bundle_identifier="org.openmixerproject.aes67ctrl",
            info_plist={
                "NSHighResolutionCapable": True,
+               "LSMinimumSystemVersion": "13.0",       # what the packages are taken for in the workflow
                "NSLocalNetworkUsageDescription": "aes67ctrl finds and controls the audio devices on the local "
                                                  "network and listens to their AES67 streams.",
            })
