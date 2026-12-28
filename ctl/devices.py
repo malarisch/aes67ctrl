@@ -5,7 +5,7 @@ import re
 import time
 
 from PyQt6.QtCore import QSettings, QTimer
-from PyQt6.QtWidgets import QGridLayout, QHBoxLayout, QPushButton, QSpinBox, QVBoxLayout
+from PyQt6.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QPushButton, QSpinBox, QVBoxLayout
 
 from .dsp import Dsp
 from .dsppage import DspPage
@@ -31,6 +31,11 @@ ONO_GAIN = 2001             # + group of 8 inputs
 ONO_PHANTOM = 2011
 ONO_CLK_SOURCE, ONO_CLK_ACTIVE = 4030, 4031     # 0 = automatic, 1 = AES67, 2 + k = AES50 core k (active: 0 = none)
 ONO_AES50_LINK = 4040                           # + AES50 core
+ONO_MADI = 8100             # + 100 * port: +1 Locked, +2 Channels, +3 FrameRate, +4 Errors, +5 LockLosses, +6 SfpPresent,
+                            #               +7 SfpSignal, +11 TxEnable, +12 Tx64Channels, +13 OpticalInput, +14 ClearCounters
+MADI_STATE = {"locked": (1, "?"), "channels": (2, "i"), "rate": (3, "i"), "errors": (4, "i"), "losses": (5, "i"),
+              "sfp": (6, "?"), "light": (7, "?")}
+MADI_SWITCHES = {"tx": (11, "Transmitter on"), "tx64": (12, "64 channels (off: 56)"), "optical": (13, "Optical input (off: coaxial)")}
 # node only: the channels of the analog card
 ONO_IN = 1100               # + 10 * input:  +1 Gain (OcaGain, dB), +2 Mute (OcaMute), +3 Phantom
 ONO_OUT = 2100              # + 10 * output: +1 Level (OcaGain, dB), +2 Mute
@@ -54,7 +59,7 @@ def parse_addr(text):
 
 
 
-def box_layout(model, core=None, fw=None, outputs=8):
+def box_layout(model, core=None, fw=None, outputs=8, madi=0):
     """Channel layout of a stage box. Sources and destinations count from 0 here;
     a routing value is source + 1, 0 = off. dst: name per destination,
     None = not connected; sections: the blocks of destinations the matrix can
@@ -68,15 +73,21 @@ def box_layout(model, core=None, fw=None, outputs=8):
     decides and the sizes are those of fw/model.h of OpenStagebox.
 
     RN300: the inputs (fw) and outputs (the members of its block "Outputs")
-    are those of the card in its slot."""
+    are those of the card in its slot.
+
+    Cyclone2 MADI board (platform 6): `madi` ports (the members of its block
+    "MADI") of 64 channels each way, then AES67. Their inputs are the first
+    sources of the matrix, as the A/D inputs of the other boxes are."""
     s16 = model.startswith(("S16", "DL16"))
     rn300 = model.startswith("RN30")
+    madi_board = False
     a50, a67, lin, lout = (1 if s16 else 0), True, None, None
     tx_slots, rx_slots, inputs = (2, 4, 16) if s16 else (4, 8, 32)
     try:
         if core:
             s16 = {3: True, 4: False}.get(int(core[0]), s16)
             rn300 = int(core[0]) == 5 if core[0].isdigit() else rn300
+            madi_board = core[0] == "6"
             lin, lout, a50, a67 = int(core[2]), int(core[3]), int(core[4]), core[5] == "1"
         if fw:
             tx_slots, rx_slots, inputs = int(fw[0]), int(fw[1]), int(fw[2])
@@ -86,7 +97,13 @@ def box_layout(model, core=None, fw=None, outputs=8):
     a50_dst = [f"A50 TX {i + 1}" for i in range(48 * a50)]
     tx = [f"TX {i + 1}" for i in range(32)] if a67 else []
     rx_channels = 32
-    if rn300 and fw and fw[3:4] == ["3"]:   # RockNet RN.300, first firmware: 8 outputs, 16 AES67 channels received
+    if madi_board:  # lines 0-7 MADI 1, 8-15 MADI 2, then AES67: 8 RX, 16 TX channels
+        madi = madi or 2
+        dst = [f"MADI {p + 1} out {i + 1}" for p in range(madi) for i in range(64)] + tx[:16]
+        sections = [(f"MADI {p + 1}", 64 * p, 64) for p in range(madi)] + [("AES67 TX", 64 * madi, 16)]
+        aes50, net, rx_channels, inputs = 0, 64 * madi, 8, 0
+        rn300 = s16 = False
+    elif rn300 and fw and fw[3:4] == ["3"]:   # RockNet RN.300, first firmware: 8 outputs, 16 AES67 channels received
         dst, sections, aes50, net, rx_channels = [f"Out {i + 1}" for i in range(8)], [("Outputs", 0, 8)], 8, 8, 16
         s16 = False
     elif rn300:     # RockNet RN.300: lines 0-1 the card slot (16 inputs, 8 outputs at most), then AES67: 8 RX, 16 TX channels
@@ -109,7 +126,8 @@ def box_layout(model, core=None, fw=None, outputs=8):
     n_dst = lout * 8 if lout is not None else len(dst)
     n_src = lin * 8 if lin is not None else 1 << 16
     dst = (dst + [None] * n_dst)[:n_dst]
-    return {"model": "RN300" if rn300 else "S16" if s16 else "S32", "rx_channels": rx_channels, "inputs": min(inputs, n_src) // 8 * 8,
+    return {"model": "MADI" if madi_board else "RN300" if rn300 else "S16" if s16 else "S32",
+            "rx_channels": rx_channels, "inputs": min(inputs, n_src) // 8 * 8, "madi": madi if madi_board else 0,
             "aes50": aes50 if a50 and aes50 + 48 * a50 <= n_src else None, "aes50_groups": 6 * a50,
             "aes67": a67 and net + rx_channels <= n_src, "src_net": net, "dst_net": net,
             "tx_slots": tx_slots if a67 else 0, "rx_slots": rx_slots if a67 else 0, "dst": dst,
@@ -326,7 +344,7 @@ class Box(Device):
 
     def __init__(self, link, probe):
         self.L = box_layout(probe.model or "S32", probe.build.get("Core"), probe.build.get("Firmware"),
-                            probe.count.get("Outputs", 0))
+                            probe.count.get("Outputs", 0), probe.count.get("MADI", 0))
         super().__init__(link, probe, self.L["tx_slots"], self.L["rx_slots"])
         n = self.L["inputs"]
         self.gain, self.phantom = [0] * n, [False] * n
@@ -337,6 +355,9 @@ class Box(Device):
         self.loose = set()                          # RX slots a route was taken from since the last tidy()
         # output card (RN300): level and mute per output, objects as those of a node
         self.out = [{"gain": 0, "span": None, "mute": False, "strip": None} for _ in range(probe.count.get("Outputs", 0))]
+        # MADI ports: state of the receiver, settings, and the widgets of the page while it is shown
+        self.madi = [{"locked": False, "channels": 0, "rate": 0, "errors": 0, "losses": 0, "sfp": False, "light": False,
+                      "tx": True, "tx64": True, "optical": False, "w": None} for _ in range(self.L["madi"])]
 
     def shape(self):
         return self.L
@@ -381,7 +402,7 @@ class Box(Device):
 
     def value(self, key):
         """Routing value of a matrix column, None for a stream that is not received yet."""
-        if key[0] == "ad":
+        if key[0] in ("ad", "madi"):
             return key[1] + 1
         if key[0] == "a50":
             return self.L["aes50"] + key[1] + 1
@@ -398,6 +419,9 @@ class Box(Device):
         groups = [{"title": f"{g * 8 + 1}-{g * 8 + 8}", "section": "A/D inputs", "color": AMBER,
                    "cols": [(str(i + 1), ("ad", g * 8 + i), f"A/D {g * 8 + i + 1}") for i in range(8)]}
                   for g in range(self.L["inputs"] // 8)]
+        groups += [{"title": f"{g * 8 + 1}-{g * 8 + 8}", "section": f"MADI {p + 1} in", "color": AMBER,
+                    "cols": [(str(i + 1), ("madi", 64 * p + g * 8 + i), f"MADI {p + 1} in {g * 8 + i + 1}") for i in range(8)]}
+                   for p in range(self.L["madi"]) for g in range(8)]
         if self.L["aes50"] is not None:
             groups += [{"title": f"{g * 8 + 1}-{g * 8 + 8}", "section": "AES50 RX", "color": GREEN,
                         "cols": [(str(i + 1), ("a50", g * 8 + i), f"AES50 RX {g * 8 + i + 1}") for i in range(8)]}
@@ -427,6 +451,8 @@ class Box(Device):
         return groups
 
     def tools(self, row):
+        if not self.L["inputs"]:
+            return
         btn = QPushButton("A/D → TX 1:1")
         btn.clicked.connect(lambda: ([self.set_route(self.L["dst_net"] + i, i + 1) for i in range(self.L["inputs"])],
                                      self.tidy()))
@@ -512,9 +538,11 @@ class Box(Device):
 
     # ---- preamps
     def pages(self):
-        """One page for what the box has of preamps and of outputs with a level (output card of the RN300)."""
+        """One page for what the box has of preamps and of outputs with a level (output card of the RN300),
+        one for its MADI ports."""
+        madi = [("MADI", scrolled(self.madi_page()))] if self.madi else []
         if not self.L["inputs"] and not self.out:
-            return []
+            return madi
         page = page_widget()
         v = QVBoxLayout(page)
         v.setContentsMargins(16, 16, 16, 16)
@@ -525,7 +553,59 @@ class Box(Device):
         if self.out:
             v.addLayout(self.out_block())
         v.addStretch(1)
-        return [("Preamps", scrolled(page))]
+        return [("Preamps", scrolled(page))] + madi
+
+    # ---- MADI ports
+    def madi_page(self):
+        page = page_widget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(16, 16, 16, 16)
+        v.setSpacing(8)
+        for p, m in enumerate(self.madi):
+            v.addWidget(label(f"MADI {p + 1}", "h2"))
+            w = m["w"] = {"state": label(""), "count": label("", "dim"), "sfp": label("", "dim")}
+            for key in ("state", "count", "sfp"):
+                v.addWidget(w[key])
+            row = QHBoxLayout()
+            row.setSpacing(18)
+            for key, (_ono, text) in MADI_SWITCHES.items():
+                box = w[key] = QCheckBox(text)
+                box.clicked.connect(lambda on, p=p, key=key: self.set_madi(p, key, on))
+                row.addWidget(box)
+            clear = QPushButton("Clear counters")
+            clear.clicked.connect(lambda _=False, p=p: self.link.write(ONO_MADI + 100 * p + 14, "?", True))
+            row.addWidget(clear)
+            row.addStretch(1)
+            v.addLayout(row)
+            v.addSpacing(14)
+            self.show_madi(m)
+        v.addWidget(label("The audio clock of the box is the one of PTP: a MADI device has to take its clock from the MADI "
+                          "output of the box (or from the same source), else samples are repeated or left out.", "dim"))
+        v.addStretch(1)
+        return page
+
+    @staticmethod
+    def show_madi(m):
+        w = m["w"]
+        if not w:
+            return
+        w["state"].setText(f"receiver: locked  ·  {m['channels']} channels  ·  {m['rate']} frames/s" if m["locked"]
+                           else "receiver: no signal")
+        w["count"].setText(f"errors {m['errors']}  ·  lock lost {m['losses']} times")
+        w["sfp"].setText("optical module: " + ("none" if not m["sfp"] else "light" if m["light"] else "no light"))
+        for key in MADI_SWITCHES:
+            w[key].blockSignals(True)
+            w[key].setChecked(m[key])
+            w[key].blockSignals(False)
+
+    def set_madi(self, p, key, on):
+        self.madi[p][key] = on
+        self.link.write(ONO_MADI + 100 * p + MADI_SWITCHES[key][0], "?", on)
+
+    def got_madi(self, m, ono, key, value):
+        if self.link.fresh(ono):
+            m[key] = value
+            self.show_madi(m)
 
     def preamp_grid(self):
         g = QGridLayout()
@@ -580,6 +660,8 @@ class Box(Device):
         self.strips = []
         for c in self.out:
             c["strip"] = None
+        for m in self.madi:
+            m["w"] = None
 
     def set_gain(self, ch, value):
         self.gain[ch] = value
@@ -629,6 +711,10 @@ class Box(Device):
             o.get_range(b + 1, "f", lambda x, lo, hi, c=c, b=b:
                         self.got_out(c, b + 1, gain=round(x), span=(round(lo), round(hi))), level=4)
             o.get(b + 2, "B", lambda x, c=c, b=b: self.got_out(c, b + 2, mute=x == 1), level=4)
+        for p, m in enumerate(self.madi) if pages else ():
+            for key, (k, fmt) in list(MADI_STATE.items()) + [(key, (k, "?")) for key, (k, _text) in MADI_SWITCHES.items()]:
+                ono = ONO_MADI + 100 * p + k
+                o.get(ono, fmt, lambda x, m=m, ono=ono, key=key: self.got_madi(m, ono, key, x))
         self.poll_streams()
 
     def got_routing(self, group, text):
@@ -664,7 +750,7 @@ class Box(Device):
     def phys(self, value):
         """The source a routing value stands for, None if that is none of the box's own inputs."""
         L, s = self.L, value - 1
-        own = 0 <= s < L["inputs"] or (L["aes50"] is not None and L["aes50"] <= s < L["aes50"] + 8 * L["aes50_groups"])
+        own = 0 <= s < max(L["inputs"], 64 * L["madi"]) or (L["aes50"] is not None and L["aes50"] <= s < L["aes50"] + 8 * L["aes50_groups"])
         return s if own else None
 
     def net_outs(self):
@@ -859,10 +945,10 @@ class Node(Device):
         return min(self.MOST, max([self.size[1]] + [c + 1 for r in self.rx if r["active"] for c in r["ch"] if c != OFF]))
 
     def there(self, k, c):
-        """Input (k = 0) or output (1) c is there. A firmware that names its channels leaves the name of one
-        that is not there empty: the USB channels the computer does not see, counted because the Bluetooth
-        ones behind them keep their numbers."""
-        return not self.names[k] or c >= len(self.names[k]) or self.names[k][c] != ""
+        """Input (k = 0) or output (1) c is there. A firmware that names its channels has exactly those, and
+        leaves the name of one that is not there empty: the USB channels the computer does not see, counted
+        because the Bluetooth ones behind them keep their numbers."""
+        return not self.names[k] or (c < len(self.names[k]) and self.names[k][c] != "")
 
     def ins(self):
         """The inputs shown: those that are there, and what a TX stream or a local route names anyway."""

@@ -5,7 +5,7 @@ the devices have, so what is set on the pages of a device shows up here too."""
 import html
 import re
 
-from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, QSettings, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton, QSpinBox
 
 from . import plan
@@ -161,19 +161,27 @@ class Network(QObject):
 class NetworkPage(MatrixPane):
     """The matrix of all inputs and all outputs, and the list of the streams that carry the patch. The matrix
     is the one of the Routing page of a device, and is made of what the devices show there: their inputs as
-    the same groups of columns (Device.sources()), their outputs as the same rows, a block per device."""
-    FOLDED = ("AES50", "UltraNet")      # blocks that start folded: many channels, seldom patched from here
+    the same groups of columns (Device.sources()), their outputs as the same rows. The name of a device
+    stands over its blocks each way, and the blocks are those of its own page ("A/D inputs", "MADI 1 in",
+    "AES50 RX"; "D/A", "UltraNet"), which fold. A block of more than eight channels starts folded; which
+    blocks are folded is kept in the settings of this program, by device and block."""
     ELSEWHERE = "AES67 streams from elsewhere"
+    STORE = ("network/rows", "network/columns")     # settings: titles of the sections "seen" and "folded"
 
     def __init__(self, net):
-        super().__init__(set(), set(),
+        self.seen, closed = [], []      # per rows, columns: titles of the sections that have been shown, folded
+        for store in self.STORE:
+            kept = [QSettings("OpenMixerProject", "aes67ctrl").value(f"{store}/{what}") or [] for what in ("seen", "folded")]
+            kept = [set([x] if isinstance(x, str) else x) for x in kept]    # a list of one comes back as a text
+            self.seen.append(kept[0])
+            closed.append(kept[1])
+        super().__init__(closed[0], closed[1],
                          "columns: the inputs of all devices, and the streams from elsewhere (blue: received)  ·  rows: "
                          "the outputs  ·  a crosspoint patches, also from one device to another: the AES67 streams for it "
                          "are set up and subscribed here  ·  “other”: the output plays a stream that is not known here")
         self.net = net
         self.rows = []                  # per row of the matrix: (device, output)
         self.value = {}                 # (device, source) -> the number that stands for it in Matrix.routing
-        self.seen = set()               # section titles that have been shown
         repack = QPushButton("Repack streams")
         repack.setToolTip("Makes the streams of the patch anew, as few and as full as possible.\n"
                           "Interrupts the audio of the streams that change.")
@@ -182,6 +190,7 @@ class NetworkPage(MatrixPane):
         self.matrix.fits = lambda row, col: row is None or row != col      # a node cannot play its own inputs
         self.matrix.value_of = lambda key: self.value.get(key[1:])
         self.matrix.clicked.connect(self.click)
+        self.matrix.folded.connect(self.keep)
         v = self.layout()               # the streams go between the matrix and the legend
         head = QHBoxLayout()
         head.setSpacing(8)
@@ -233,14 +242,14 @@ class NetworkPage(MatrixPane):
             out = d.net_outs()
             for title in dict.fromkeys(t for _o, _name, t in out):
                 mine = [(o, name) for o, name, t in out if t == title]
-                sections.append((f"{titles[key]}  ·  {title}", len(dst), len(mine), node))
+                sections.append((f"{titles[key]}  ·  {title}", len(dst), len(mine), node, titles[key], title))
                 dst += [name for _o, name in mine]
                 hints += [f"{titles[key]} {name}" for _o, name in mine]
                 rows += [(key, o) for o, _name in mine]
             names[key] = {}
             for g in d.sources():                   # its columns as on its own page; the source is value - 1
                 cols = [(text, d.value(k) - 1, name) for text, k, name in g["cols"]]
-                groups.append(dict(g, section=f"{titles[key]}  ·  {g['section']}", kind=node,
+                groups.append(dict(g, section=f"{titles[key]}  ·  {g['section']}", device=titles[key], label=g["section"], kind=node,
                                    cols=[(text, ("net", key, s), f"{titles[key]} {name}") for text, s, name in cols]))
                 for _text, s, name in cols:
                     value[(key, s)] = len(value) + 1
@@ -257,12 +266,19 @@ class NetworkPage(MatrixPane):
             for i in range(info["n"]):
                 value[(addr, i)] = len(value) + 1
         m = self.matrix
-        # a block that is new here starts folded if it is one of the big ones and nothing is patched in it
-        patched = ({title for title, first, count, _kind in sections if any(row in con for row in rows[first:first + count])}
-                   | {g["section"] for g in groups if any(key[1:] in con.values() for _label, key, _hint in g["cols"])})
-        for closed, titles_now in ((m.closed_rows, [x[0] for x in sections]), (m.closed_cols, [g["section"] for g in groups])):
-            closed.update(t for t in titles_now if t not in self.seen and t not in patched and any(w in t for w in self.FOLDED))
-            self.seen.update(titles_now)
+        # a block that was never shown starts folded if it has more than eight channels; after that it is
+        # as it was left, also when the program starts again
+        size = [{s[0]: s[2] for s in sections}, {}]
+        for g in groups:
+            if g["section"] != self.ELSEWHERE:
+                size[1][g["section"]] = size[1].get(g["section"], 0) + len(g["cols"])
+        new = False
+        for closed, seen, sizes in zip((m.closed_rows, m.closed_cols), self.seen, size):
+            closed.update(t for t, n in sizes.items() if n > 8 and t not in seen)
+            new = new or not seen.issuperset(sizes)
+            seen.update(sizes)
+        if new:
+            self.keep()
         self.rows, self.value = rows, value
         routing = [value.get(con.get(row) or heard.get(row), 0) for row in rows]
         # an output that plays something the matrix cannot show: a stream nothing is known of, a route to
@@ -271,6 +287,12 @@ class NetworkPage(MatrixPane):
                  if (key, out) not in con and (key, out) not in heard and out in links[key].dev.net_playing()}
         self.show_state((dst, sections, hints), groups, routing, marks=marks)
         self.show_streams(devs, names, foreign)
+
+    def keep(self):
+        m = self.matrix
+        for store, seen, closed in zip(self.STORE, self.seen, (m.closed_rows, m.closed_cols)):
+            QSettings("OpenMixerProject", "aes67ctrl").setValue(f"{store}/seen", sorted(seen))
+            QSettings("OpenMixerProject", "aes67ctrl").setValue(f"{store}/folded", sorted(closed & seen))
 
     def show_streams(self, devs, names, foreign):
         lines = []

@@ -118,12 +118,26 @@ class Matrix(QWidget):
     given as groups by the page; a click is reported, not applied.
     Rows and columns come in sections (D/A, AES50, AES67, ...) that fold with
     a click on their header.
+    The header of a folded section of rows has a dot under every source that
+    goes to one of its rows; it only shows that, a click on it unfolds. The
+    sources of a folded section of columns have one dot together, under the
+    header of that section.
+
+    Where the matrix is of several devices, a section belongs to one ("device"
+    of the group, fifth item of the section of rows): the name of the device
+    stands over its sections, which then show their "label" (sixth item)
+    instead of the title, which has to tell them apart in the whole matrix.
 
     A section of rows and a group of columns may have a kind, and fits() says
     whether two kinds have crosspoints: as it is here not where both have one
     and they differ (the outputs of a node take stream channels, its TX
-    streams take inputs, nothing else). A page may put another rule there."""
+    streams take inputs, nothing else). A page may put another rule there.
+
+    In a scroll area the labels stay in sight: those of the columns at the
+    top, those of the rows at the left (the area has to call update() when it
+    scrolls, MatrixPane does)."""
     clicked = pyqtSignal(int, object, bool)     # row, column key, toggle
+    folded = pyqtSignal()                       # a section was folded or unfolded with a click
     hover = pyqtSignal(str)
 
     CELL, GAP, LEFT, HDR, TITLE_MAX = 15, 6, 112, 18, 170
@@ -133,6 +147,10 @@ class Matrix(QWidget):
         self.dst = []                   # name per destination, None = not connected
         self.hints = None               # longer names for the line that says what is under the pointer
         self.sections = []              # rows: (title, first destination, count, kind)
+        self.row_dev = []               # per section of rows: (device or None, label)
+        self.row_devs = []              # (y, device) of the device names over the sections of rows
+        self.col_devs = []              # (x, width, device, color) of those over the sections of columns
+        self.dev_h = 0                  # height of that line of device names, 0 without devices
         self.row_kind = []              # kind per destination
         self.routing = []               # per destination: 0 = off, else source + 1
         self.also = []                  # (destination, routing value): more crosspoints, where a row takes several
@@ -140,9 +158,10 @@ class Matrix(QWidget):
         self.groups = []                # {"title", "section", "color", "cols": [(label, key, hint)], "ghost", "kind"}
         self.cols = []                  # visible columns: (x, label, key, hint, color, kind)
         self.col_of = {}                # routing value -> column index
+        self.fold_of = {}               # routing value of a column in a folded section -> (x of the section, color)
         self.row_pos = []               # y per destination, None = folded away
         self.row_hdrs = []              # (y, title, count)
-        self.col_hdrs = []              # (x, width, title, count, color)
+        self.col_hdrs = []              # (x, width, title, count, color, label)
         self.closed_rows, self.closed_cols = closed_rows, closed_cols   # titles, kept by the main window
         self.row_db = []                # level next to the row label
         self.marks = {}                 # row -> a word at the left of its label
@@ -154,11 +173,13 @@ class Matrix(QWidget):
         self.setCursor(Qt.CursorShape.CrossCursor)
 
     def set_rows(self, dst, sections, hints=None):
-        self.dst, self.sections, self.hints = dst, sections, hints
+        self.dst, self.hints = dst, hints
+        self.sections = [tuple(s[:4]) for s in sections]
+        self.row_dev = [(s[4], s[5]) if len(s) > 4 else (None, s[0]) for s in sections]
         self.routing = [0] * len(dst)
         self.row_db = [None] * len(dst)
         self.row_kind = [None] * len(dst)
-        for _title, first, count, kind in sections:
+        for _title, first, count, kind in self.sections:
             self.row_kind[first:first + count] = [kind] * count
         self.arrange()
 
@@ -183,8 +204,13 @@ class Matrix(QWidget):
     def arrange(self):
         cell, gap = self.CELL, self.GAP
         fm = QFontMetrics(self.fonts()[1])
-        self.row_pos, self.row_hdrs, y = [None] * len(self.dst), [], 0
-        for title, first, count, _kind in self.sections:
+        self.row_pos, self.row_hdrs, self.row_devs, y, last = [None] * len(self.dst), [], [], 0, None
+        for (title, first, count, _kind), (dev, _label) in zip(self.sections, self.row_dev):
+            if dev and dev != last:
+                y += gap if self.row_devs else 0
+                self.row_devs.append((y, dev))
+                y += self.HDR
+            last = dev
             self.row_hdrs.append((y, title, count))
             y += self.HDR
             if title not in self.closed_rows:
@@ -196,9 +222,11 @@ class Matrix(QWidget):
             y += gap
         self.height_rows = max(y - gap, cell)
 
-        self.cols, self.col_of, self.col_hdrs, x, i = [], {}, [], 0, 0
+        self.cols, self.col_of, self.fold_of, self.col_hdrs, self.col_devs, x, i = [], {}, {}, [], [], 0, 0
+        self.dev_h = self.HDR if any(g.get("device") for g in self.groups) else 0
         while i < len(self.groups):                 # runs of groups of one section
-            title = self.groups[i]["section"]
+            title, dev = self.groups[i]["section"], self.groups[i].get("device")
+            text = self.groups[i].get("label", title)
             j = i
             while j < len(self.groups) and self.groups[j]["section"] == title:
                 j += 1
@@ -207,6 +235,7 @@ class Matrix(QWidget):
             for g in self.groups[i:j]:
                 g["x"] = None
                 if closed:
+                    self.fold_of.update({self.value_of(key): (x0, g["color"]) for _label, key, _hint in g["cols"]})
                     continue
                 g["x"], gx = x, x
                 for label, key, hint in g["cols"]:
@@ -215,15 +244,23 @@ class Matrix(QWidget):
                     self.cols.append((x, label, key, hint, g["color"], g.get("kind")))
                     x += cell
                 x += gap
-            x = max(x - gap, x0 + fm.horizontalAdvance(self.section_text(title, count, closed)) + 12)
-            self.col_hdrs.append((x0, x - x0, title, count, self.groups[i]["color"]))
-            x += 2 * gap
+            x = max(x - gap, x0 + fm.horizontalAdvance(self.section_text(text, count, closed)) + 12)
+            self.col_hdrs.append((x0, x - x0, title, count, self.groups[i]["color"], text))
+            if dev and not (self.col_devs and self.col_devs[-1][2] == dev):
+                self.col_devs.append([x0, 0, dev, self.groups[i]["color"]])
+            last = j == len(self.groups) or self.groups[j].get("device") != dev
+            if dev:                                 # the name of the device spans its sections, and is wide enough for it
+                dx = self.col_devs[-1][0]
+                x = max(x, dx + fm.horizontalAdvance(dev) + 12) if last else x
+                self.col_devs[-1][1] = x - dx
+            end = x
+            x += (4 if dev and last else 2) * gap
             i = j
-        self.width_cols = max(x - 2 * gap, cell)
+        self.width_cols = max(end if self.groups else 0, cell)
         # group titles stand upright (reading upwards) above their columns
         self.title_h = min(max([fm.horizontalAdvance(g["title"]) for g in self.groups if g["x"] is not None] or [0]) + 6,
                            self.TITLE_MAX)
-        self.top = self.HDR + 6 + self.title_h + 21
+        self.top = self.dev_h + self.HDR + 6 + self.title_h + 21
         self.cur = None
         self.updateGeometry()
         self.setMinimumSize(self.sizeHint())
@@ -233,7 +270,21 @@ class Matrix(QWidget):
     def sizeHint(self):
         return QSize(self.LEFT + self.width_cols + 12, self.top + self.height_rows + 12)
 
+    def origin(self):
+        """Top left corner of what is in sight: the labels are drawn from there."""
+        r = self.visibleRegion().boundingRect()
+        return r.x(), r.y()
+
+    def spot(self, src):
+        """(x, color) of the crosspoints of a routing value: in its column, or under the header of its section
+        if that is folded; None if the matrix has no column for it."""
+        c = self.col_of.get(src)
+        return (self.cols[c][0], self.cols[c][4]) if c is not None else self.fold_of.get(src)
+
     def cell_at(self, pt):
+        ox, oy = self.origin()
+        if pt.x() - ox < self.LEFT or pt.y() - oy < self.top:       # under the labels
+            return None
         y, x = pt.y() - self.top, pt.x() - self.LEFT
         row = next((i for i, ry in enumerate(self.row_pos) if ry is not None and ry <= y < ry + self.CELL), None)
         col = next((i for i, c in enumerate(self.cols) if c[0] <= x < c[0] + self.CELL), None)
@@ -243,9 +294,12 @@ class Matrix(QWidget):
 
     def header_at(self, pt):
         """(closed set, title) of the section header under the pointer, else None."""
+        ox, oy = self.origin()
         y, x = pt.y() - self.top, pt.x() - self.LEFT
-        if pt.y() < self.HDR + 2:
-            return next(((self.closed_cols, t) for hx, w, t, _n, _c in self.col_hdrs if hx <= x < hx + w), None)
+        if pt.y() - oy < self.top:
+            if not 0 <= pt.y() - oy - self.dev_h < self.HDR + 2 or pt.x() - ox < self.LEFT:
+                return None
+            return next(((self.closed_cols, t) for hx, w, t, _n, _c, _l in self.col_hdrs if hx <= x < hx + w), None)
         return next(((self.closed_rows, t) for hy, t, _n in self.row_hdrs if hy <= y < hy + self.HDR), None)
 
     def blocks(self):
@@ -263,26 +317,13 @@ class Matrix(QWidget):
         small, bold = self.fonts()
         fm = QFontMetrics(bold)
         blocks = self.blocks()
+        ox, oy = self.origin()
+        left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 
-        p.setFont(bold)
-        for x, w, title, count, color in self.col_hdrs:         # column sections
-            closed = title in self.closed_cols
-            p.fillRect(self.LEFT + x, 2, w, self.HDR - 2, PANEL)
-            p.setPen(color)
-            p.drawText(QRect(self.LEFT + x + 4, 2, w - 6, self.HDR - 2), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                       self.section_text(title, count, closed))
-        for g in self.groups:                       # group titles and the cell blocks
+        for g in self.groups:                       # the cell blocks
             if g["x"] is None:
                 continue
             gx, gw = self.LEFT + g["x"], len(g["cols"]) * cell
-            p.setFont(bold)
-            p.setPen(g["color"])
-            p.save()
-            p.translate(gx + gw // 2, self.top - 23)
-            p.rotate(-90)
-            p.drawText(QRect(0, -8, self.title_h, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                       fm.elidedText(g["title"], Qt.TextElideMode.ElideRight, self.title_h))
-            p.restore()
             for by, bh, kind in blocks:
                 if not self.fits(kind, g.get("kind")):
                     continue
@@ -293,36 +334,6 @@ class Matrix(QWidget):
                     p.drawLine(gx + k * cell, y, gx + k * cell, y + bh)
                 for k in range(bh // cell + 1):
                     p.drawLine(gx, y + k * cell, gx + gw, y + k * cell)
-        p.setFont(small)
-        for i, (x, label, _key, _hint, _color, _kind) in enumerate(self.cols):
-            p.setPen(TEXT if self.cur and self.cur[1] == i else DIM)
-            p.drawText(QRect(self.LEFT + x, self.top - 18, cell, 16), Qt.AlignmentFlag.AlignCenter, label)
-
-        p.setFont(bold)
-        for hy, title, count in self.row_hdrs:      # row sections
-            closed, y = title in self.closed_rows, self.top + hy
-            p.fillRect(0, y, self.LEFT + self.width_cols, self.HDR - 3, PANEL)
-            p.setPen(TEXT)
-            p.drawText(QRect(6, y, self.LEFT + self.width_cols - 8, self.HDR - 3),
-                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                       self.section_text(title, count, closed))
-        p.setFont(small)
-        for row, y in enumerate(self.row_pos):      # row labels and levels
-            if y is None:
-                continue
-            y += self.top
-            p.setPen(TEXT if self.cur and self.cur[0] == row else DIM)
-            p.drawText(QRect(4, y, self.LEFT - 10, cell),
-                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self.dst[row])
-            if row in self.marks:
-                p.setPen(DIM)
-                p.drawText(QRect(6, y, 44, cell), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.marks[row])
-            db = self.row_db[row]
-            if db is not None:
-                p.fillRect(6, y + 5, 40, 5, QColor("#101113"))
-                w = int(40 * (min(max(db, -60.0), 0.0) + 60) / 60)
-                p.fillRect(6, y + 5, w, 5, RED if db > -3 else AMBER if db > -18 else GREEN)
-
         if self.cur:
             r, c = self.cur
             band = QColor(255, 255, 255, 14)
@@ -330,16 +341,83 @@ class Matrix(QWidget):
             for by, bh, kind in blocks:
                 if self.fits(kind, self.cols[c][5]):
                     p.fillRect(self.LEFT + self.cols[c][0], self.top + by, cell, bh, band)
-
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
         for row, src in list(enumerate(self.routing)) + self.also:
-            c = self.col_of.get(src)
-            if c is None or self.row_pos[row] is None:
+            at = self.spot(src)
+            if at is None or self.row_pos[row] is None:
                 continue
-            p.setBrush(self.cols[c][4])
-            p.drawRoundedRect(self.LEFT + self.cols[c][0] + 3, self.top + self.row_pos[row] + 3,
-                              cell - 5, cell - 5, 2.5, 2.5)
+            p.setBrush(at[1])
+            p.drawRoundedRect(self.LEFT + at[0] + 3, self.top + self.row_pos[row] + 3, cell - 5, cell - 5, 2.5, 2.5)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+
+        # the rows: their labels and levels stay at the left, the titles of their sections too
+        p.fillRect(ox, 0, self.LEFT, self.height(), BG)
+        p.setFont(small)
+        for row, y in enumerate(self.row_pos):
+            if y is None:
+                continue
+            y += self.top
+            p.setPen(TEXT if self.cur and self.cur[0] == row else DIM)
+            p.drawText(QRect(ox + 4, y, self.LEFT - 10, cell),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self.dst[row])
+            if row in self.marks:
+                p.setPen(DIM)
+                p.drawText(QRect(ox + 6, y, 44, cell), left, self.marks[row])
+            db = self.row_db[row]
+            if db is not None:
+                p.fillRect(ox + 6, y + 5, 40, 5, QColor("#101113"))
+                w = int(40 * (min(max(db, -60.0), 0.0) + 60) / 60)
+                p.fillRect(ox + 6, y + 5, w, 5, RED if db > -3 else AMBER if db > -18 else GREEN)
+        p.setFont(bold)
+        for hy, dev in self.row_devs:               # the devices
+            p.fillRect(0, self.top + hy, self.LEFT + self.width_cols, self.HDR - 3, GRID)
+            p.setPen(TEXT)
+            p.drawText(QRect(ox + 6, self.top + hy, self.LEFT + self.width_cols - 8, self.HDR - 3), left, dev)
+        for (hy, title, count), (_title, first, _count, _kind), (_dev, text) in zip(self.row_hdrs, self.sections, self.row_dev):
+            closed, y = title in self.closed_rows, self.top + hy
+            p.fillRect(0, y, self.LEFT + self.width_cols, self.HDR - 3, PANEL)
+            if closed:                              # folded: a dot for every source that goes somewhere in there
+                inside = range(first, first + count)
+                found = dict(filter(None, (self.spot(src) for row, src in list(enumerate(self.routing)) + self.also
+                                           if row in inside)))
+                p.save()
+                p.setClipRect(ox + self.LEFT, y, self.width(), self.HDR)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                p.setPen(Qt.PenStyle.NoPen)
+                for x, color in found.items():
+                    p.setBrush(color)
+                    p.drawRoundedRect(self.LEFT + x + 3, y + 2, cell - 5, cell - 5, 2.5, 2.5)
+                p.restore()
+            p.setPen(TEXT)
+            p.drawText(QRect(ox + 6, y, self.LEFT + self.width_cols - 8, self.HDR - 3), left,
+                       self.section_text(text, count, closed))
+
+        # the columns: the titles of their sections and groups and their numbers stay at the top
+        p.fillRect(0, oy, self.width(), self.top, BG)
+        heads = [(x, w, dev, color, oy + 2, GRID) for x, w, dev, color in self.col_devs]
+        heads += [(x, w, self.section_text(text, count, title in self.closed_cols), color, oy + self.dev_h + 2, PANEL)
+                  for x, w, title, count, color, text in self.col_hdrs]
+        for x, w, text, color, y, fill in heads:
+            p.fillRect(self.LEFT + x, y, w, self.HDR - 2, fill)
+            p.setPen(color)
+            # the title of a section wider than the window follows as far as the section goes
+            tx = max(self.LEFT + x, min(ox + self.LEFT, self.LEFT + x + w - fm.horizontalAdvance(text) - 12)) + 4
+            p.drawText(QRect(tx, y, self.LEFT + x + w - tx - 2, self.HDR - 2), left, text)
+        for g in self.groups:
+            if g["x"] is None:
+                continue
+            p.setPen(g["color"])
+            p.save()
+            p.translate(self.LEFT + g["x"] + len(g["cols"]) * cell // 2, oy + self.top - 23)
+            p.rotate(-90)
+            p.drawText(QRect(0, -8, self.title_h, 16), left, fm.elidedText(g["title"], Qt.TextElideMode.ElideRight, self.title_h))
+            p.restore()
+        p.setFont(small)
+        for i, (x, label, _key, _hint, _color, _kind) in enumerate(self.cols):
+            p.setPen(TEXT if self.cur and self.cur[1] == i else DIM)
+            p.drawText(QRect(self.LEFT + x, oy + self.top - 18, cell, 16), Qt.AlignmentFlag.AlignCenter, label)
+        p.fillRect(ox, oy, self.LEFT, self.top, BG)         # the corner
         p.end()
 
     def mousePressEvent(self, ev):
@@ -349,6 +427,7 @@ class Matrix(QWidget):
         if hdr:
             hdr[0].symmetric_difference_update({hdr[1]})    # fold / unfold
             self.arrange()
+            self.folded.emit()
             return
         cell = self.cell_at(ev.position().toPoint())
         if cell:
@@ -390,7 +469,10 @@ class MatrixPane(QWidget):
         v.addLayout(self.tools)
         self.matrix = Matrix(closed_rows, closed_cols)
         self.matrix.hover.connect(self.hint.setText)
-        v.addWidget(scrolled(self.matrix, resizable=False), 1)
+        area = scrolled(self.matrix, resizable=False)
+        for bar in (area.horizontalScrollBar(), area.verticalScrollBar()):
+            bar.valueChanged.connect(lambda _v: self.matrix.update())     # its labels stay in sight
+        v.addWidget(area, 1)
         v.addWidget(label(f"{legend}  ·  click sets or clears, drag sets a run  ·  ▾ / ▸ on a header folds the block", "dim"))
 
     def show_state(self, rows, groups, routing, also=(), marks=None):
@@ -400,7 +482,8 @@ class MatrixPane(QWidget):
         if rows != self.row_sig:
             self.row_sig = rows
             m.set_rows(*rows)
-        sig = repr([(g["title"], g["section"], g["cols"], g["color"].name(), g.get("ghost"), g.get("kind")) for g in groups])
+        sig = repr([(g["title"], g["section"], g["cols"], g["color"].name(), g.get("ghost"), g.get("kind"),
+                     g.get("device"), g.get("label")) for g in groups])
         if sig != self.col_sig:
             self.col_sig = sig
             m.set_groups(groups)

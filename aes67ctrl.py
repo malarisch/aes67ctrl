@@ -49,6 +49,11 @@ Routing page of a device: columns are sources, rows destinations.
   stream that is not received yet subscribes it first (a free RX slot and
   free RX channels of the box are chosen here), so streams can be patched
   without caring about RX channels.
+  A box with MADI ports (Cyclone2 MADI board) has their inputs as the first
+  columns and their outputs as rows, 64 per port, and a page "MADI": per port
+  the state of the receiver (lock, channels, frame rate, errors, lock losses,
+  optical module) and its settings (transmitter on, 56 / 64 channels, coaxial
+  or optical input).
 
   Node: the firmware has no routing of its own, the streams are the patch. A
   TX stream takes its channels straight from the inputs of the AES67 core,

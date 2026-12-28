@@ -21,7 +21,7 @@ class Probe:
         self.model = ""             # tag of the model GUID: "S32", "DL32", "S16", "AE67" (node)
         self.mac = ""
         self.blocks = {}            # role -> object number of the blocks in the root block
-        self.count = {}             # "TX", "RX", "Inputs", "Outputs" -> number of members of that block
+        self.count = {}             # "TX", "RX", "Inputs", "Outputs", "MADI" -> number of members of that block
         self.build = {}             # role -> list of numbers as text (Build block)
         self.build_ono = {}         # role -> object number of that list
         self.rate = 48000           # of the media clock
@@ -85,7 +85,7 @@ class Probe:
         if role == "Streams":
             for name, block in (("TX", ONO_TX_BLOCK), ("RX", ONO_RX_BLOCK)):
                 self.members(block, lambda found, name=name: self.count.update({name: len(found)}))
-        elif role in ("Inputs", "Outputs"):
+        elif role in ("Inputs", "Outputs", "MADI"):
             self.members(ono, lambda found: self.count.update({role: len(found)}))
         elif role == "Processing":          # dsp.py
             self.members(ono, lambda found: [self.text(o, 1, 5, lambda r, o=o, cid=cid: self.dsp.append((o, cid, r)))
