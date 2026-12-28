@@ -9,7 +9,7 @@ AES67 projects:
     aes67ctrl.py [-n] [host[:port] ...]
 
 The devices are looked up with mDNS (_oca._tcp) and all of them are connected;
-more can be given as arguments or typed into the address field. -n: no mDNS,
+more can be given as arguments or typed in under the list of devices. -n: no mDNS,
 only the devices given. Needs PyQt6; the meters also need numpy.
 
 Network page: one matrix for the whole network, the inputs of all devices
@@ -28,7 +28,7 @@ them. They are columns of the Network matrix and of the matrix of every
 device; a crosspoint subscribes the stream on that device. Those added by hand
 are kept in the settings of this program until they are removed there.
 
-The other pages belong to one device, the one chosen at the top right: its
+The other pages belong to one device, the one chosen in the list at the right: its
 routing matrix, preamps with input meters or the analog card, its AES67
 streams, and everything else it has as plain AES70 values (clock, network,
 Auracast card ...).

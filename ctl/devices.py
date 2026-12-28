@@ -252,6 +252,22 @@ class Device:
         info = self.link.sap.streams.get(r["addr"])
         return info["name"] if info else r["name"] or (f"{r['addr'][0]}:{r['addr'][1]}" if r["addr"] else "?")
 
+    def traffic(self):
+        """(sent, received) in bit/s, worked out from the streams that are on: L24, and per packet the headers
+        of RTP, UDP, IP and Ethernet (58 bytes). A received stream is as it is announced; one that is not
+        announced counts with the channels the device takes from it."""
+        def bits(n, spp, rate):
+            spp = spp or 48
+            return rate / spp * 8 * (3 * n * spp + 58)
+        rate = self.probe.rate
+        sent = sum(bits(len(t["ch"]), t["spp"], rate) for t in self.tx if t["active"] and t["dest"] and t["ch"])
+        received = 0
+        for r in self.rx:
+            if r["active"] and r["addr"]:
+                info = self.link.sap.streams.get(r["addr"])
+                received += bits(info["n"], info["spp"], info["rate"]) if info else bits(len(r["ch"]), r["spc"], rate)
+        return sent, received
+
     def own(self, info):
         """True for an announced stream this device sends."""
         return info["origin"] in (self.oca.host, self.oca.ip())
@@ -796,11 +812,13 @@ class Box(Device):
     def net_rx(self, slot, addr, entries, spp, name):
         """entries: (outputs that play the channel, where it was in the map so far or None) per channel of
         the stream. A channel that stays keeps its RX channel. Channels nothing plays get RX channels too
-        while half of them are free, then they share one (plan.py counts on that)."""
+        while half of them are free, then they share one (plan.py counts on that); one of those that is to
+        play now gets an RX channel of its own, else it would play what it shares the channel with."""
         r = self.rx[slot]
         old = r["ch"] if r["active"] else []
         same = r["active"] and r["addr"] == addr
         chans = [old[pos] if same and pos is not None and pos < len(old) else None for _outs, pos in entries]
+        chans = [None if outs and chans.count(c) > 1 else c for (outs, _pos), c in zip(entries, chans)]
         taken = {c for s, x in enumerate(self.rx) if x["active"] and s != slot for c in x["ch"]} | set(chans)
         routed = {self.rx_of(v) for v in self.routing}
         free = sorted((c for c in range(self.L["rx_channels"]) if c not in taken), key=lambda c: c in routed)

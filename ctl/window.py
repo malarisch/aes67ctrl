@@ -1,11 +1,13 @@
-"""The window: the page of the whole network, and the pages of the one device chosen at the top right."""
+"""The window: the page of the whole network, and the pages of the one device chosen in the list at the right."""
 import re
 import sys
 import time
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import QSettings, Qt, QTimer
+from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                             QMainWindow, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+                             QListWidget, QListWidgetItem, QMainWindow, QPushButton, QSpinBox, QStyledItemDelegate, QTabWidget,
+                             QVBoxLayout, QWidget)
 
 from .devices import OFF, ONO_DEVMGR, STREAM_CHANNELS, numbers
 from .link import Link
@@ -18,6 +20,45 @@ from .widgets import AMBER, DIM, GREEN, RED, STYLE, MatrixPane, clear_layout, la
 def spaced(role):
     """Role of an object as a label: "PathDelayNs" -> "Path Delay Ns", "IPAddress" -> "IP Address"."""
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", role)
+
+
+def dot(color):
+    """The mark of a state in the list of devices."""
+    pix = QPixmap(12, 12)
+    pix.fill(QColor(0, 0, 0, 0))
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(color)
+    p.drawEllipse(2, 2, 8, 8)
+    p.end()
+    return QIcon(pix)
+
+
+def mbit(bits):
+    return f"{bits / 1e6:.1f} Mbit/s"
+
+
+class DeviceItem(QStyledItemDelegate):
+    """An entry of the list of devices: what the item is, and at its right, one over the other, the two short
+    texts of its role FIGURES (temperature; traffic sent ↑ and received ↓)."""
+    FIGURES = Qt.ItemDataRole.UserRole + 1
+
+    def paint(self, p, option, index):
+        super().paint(p, option, index)
+        lines = index.data(self.FIGURES) or ()
+        if not any(lines):
+            return
+        p.save()
+        font = QFont(option.font)
+        font.setPointSizeF(8)
+        p.setFont(font)
+        p.setPen(DIM)
+        r = option.rect.adjusted(0, 6, -10, -6)
+        h = r.height() // max(len(lines), 1)
+        for i, text in enumerate(lines):
+            p.drawText(r.x(), r.y() + i * h, r.width(), h, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, text)
+        p.restore()
 
 
 class Main(QMainWindow):
@@ -67,12 +108,12 @@ class Main(QMainWindow):
                                 "with a link. The AES50 port that gives the clock is the AES50 slave, all others are masters.")
         self.clk_box.activated.connect(lambda index: self.link.set_clock(index))
         self.clk_ports = 0
-        self.addr = QComboBox()
-        self.addr.setEditable(True)
-        self.addr.lineEdit().setPlaceholderText("address, or wait for mDNS")
-        self.addr.setToolTip("The device the pages after Network belong to")
-        self.addr.activated.connect(self.choose)
-        self.addr.lineEdit().returnPressed.connect(self.choose)
+        self.side_btn = QPushButton("Devices")
+        self.side_btn.setObjectName("side")
+        self.side_btn.setCheckable(True)
+        self.side_btn.setToolTip("Shows or hides the list of the devices at the right")
+        self.side_btn.setChecked(QSettings("OpenMixerProject", "aes67ctrl").value("window/devices", "true") != "false")
+        self.side_btn.toggled.connect(self.show_side)
         b.addWidget(self.led)
         b.addWidget(self.name)
         b.addSpacing(12)
@@ -80,15 +121,43 @@ class Main(QMainWindow):
         b.addWidget(self.clk_label)
         b.addWidget(self.clk_box)
         b.addSpacing(12)
-        b.addWidget(label("Device", "dim"))
-        b.addWidget(self.addr)
+        b.addWidget(self.side_btn)
         root.addWidget(bar)
 
         self.tabs = QTabWidget()
         self.net_page = NetworkPage(self.net)
         self.tabs.addTab(self.net_page, "Network")
         self.tabs.currentChanged.connect(lambda _index: self.show_info())
-        root.addWidget(self.tabs, 1)
+        # the devices, at the right: the one chosen there is the one the pages after Network belong to
+        self.side = QFrame()
+        self.side.setObjectName("side")
+        self.side.setFixedWidth(260)
+        s = QVBoxLayout(self.side)
+        s.setContentsMargins(0, 10, 0, 10)
+        head = label("Devices", "dim")
+        head.setContentsMargins(12, 0, 12, 4)
+        s.addWidget(head)
+        self.devices = QListWidget()
+        self.devices.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.devices.setItemDelegate(DeviceItem(self.devices))
+        self.devices.itemClicked.connect(self.picked)
+        self.devices.itemActivated.connect(self.picked)
+        s.addWidget(self.devices, 1)
+        self.addr = QLineEdit()
+        self.addr.setPlaceholderText("add: address or address:port")
+        self.addr.setToolTip("A device mDNS does not find")
+        self.addr.returnPressed.connect(lambda: (self.open(self.addr.text()), self.addr.clear()))
+        add = QHBoxLayout()
+        add.setContentsMargins(10, 6, 10, 0)
+        add.addWidget(self.addr)
+        s.addLayout(add)
+        self.side.setVisible(self.side_btn.isChecked())
+        self.net.changed.connect(self.show_devices)
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        body.addWidget(self.tabs, 1)
+        body.addWidget(self.side)
+        root.addLayout(body, 1)
         foot = QHBoxLayout()
         foot.setContentsMargins(16, 4, 16, 6)
         self.build_info = label("", "dim")
@@ -128,22 +197,44 @@ class Main(QMainWindow):
             self.listed(self.net.link(host, int(port) if port.isdigit() else None), choose)
 
     def listed(self, link, choose):
-        if self.addr.findData(link.key()) < 0:
-            keep = self.addr.currentText()
-            self.addr.addItem(f"{link.label}  ({link.oca.host})" if link.label else link.key(), link.key())
-            self.addr.setEditText(keep)
+        self.show_devices()
         if choose:
-            self.addr.setCurrentIndex(self.addr.findData(link.key()))
             self.select(link)
 
-    def choose(self, *_):
-        i, text = self.addr.currentIndex(), self.addr.currentText().strip()
-        key = self.addr.itemData(i) if i >= 0 and self.addr.itemText(i) == text else None
-        link = next((x for x in self.net.links if x.key() == key), None)
-        if link:
-            self.select(link)
-        else:
-            self.open(text)
+    def show_devices(self):
+        """The list at the right: every device with its state, the chosen one marked."""
+        color = {"connected": GREEN, "connecting": AMBER}
+        w = self.devices
+        for row, link in enumerate(self.net.links):
+            item = w.item(row) or QListWidgetItem(w)
+            temps = [link.temp[ono] for ono in link.dev.probe.temps if link.temp.get(ono) is not None]
+            sent, received = link.dev.traffic() if link.patchable() else (0, 0)
+            figures = (" / ".join(f"{t:.0f} °C" for t in temps), f"↑ {sent / 1e6:.1f}  ↓ {received / 1e6:.1f} Mbit/s" if sent + received else "")
+            sig = (link.key(), link.title(), link.state, figures, round(sent), round(received))
+            if item.data(Qt.ItemDataRole.UserRole) != sig:
+                item.setData(Qt.ItemDataRole.UserRole, sig)
+                # two lines always: the figures at the right stand one over the other
+                item.setText(f"{link.title()}\n{link.oca.host}" if link.title() != link.oca.host else f"{link.oca.host}\n")
+                item.setData(DeviceItem.FIGURES, figures)
+                item.setToolTip(f"{link.key()}: {link.state}" + (f"\nstreams: sends {mbit(sent)}, receives {mbit(received)}"
+                                                                 "  (worked out from the streams that are on)"
+                                                                 if sent + received else ""))
+                item.setIcon(dot(color.get(link.state, RED)))
+        row = next((i for i, link in enumerate(self.net.links) if link is self.link), -1)
+        if w.currentRow() != row:
+            w.setCurrentRow(row)
+
+    def picked(self, item):
+        """A click in the list: the pages are those of that device, and one of them is shown."""
+        row = self.devices.row(item)
+        if 0 <= row < len(self.net.links):
+            self.select(self.net.links[row])
+            if self.tabs.currentIndex() == 0 and self.tabs.count() > 1:
+                self.tabs.setCurrentIndex(1)
+
+    def show_side(self, on):
+        self.side.setVisible(on)
+        QSettings("OpenMixerProject", "aes67ctrl").setValue("window/devices", "true" if on else "false")
 
     def select(self, link):
         """Another device for the pages."""
@@ -158,6 +249,7 @@ class Main(QMainWindow):
         link.changed.connect(self.refresh)
         link.rebuilt.connect(self.set_device)
         self.set_device()
+        self.show_devices()
         link.poll()
 
     # ---- pages
@@ -546,6 +638,9 @@ class Main(QMainWindow):
             return
         lock = "locked" if link.ptp["locked"] else "not locked"
         parts = [str(link.oca.host), f"PTP {link.ptp['role']}, {lock}", f"GM {link.ptp['gm']}"]
+        temps = [link.temp[ono] for ono in link.dev.probe.temps if ono in link.temp]
+        if temps:
+            parts.append(" / ".join(f"{t:.1f} °C" if t is not None else "no temperature" for t in temps))
         if self.clk_ports:
             parts.append(f"clock from {self.clock_name(link.clk['active'])}")
             for k in range(self.clk_ports):

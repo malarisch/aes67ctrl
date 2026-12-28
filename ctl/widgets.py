@@ -14,6 +14,12 @@ STYLE = """
 * { font-family: "Inter", "Cantarell", "Noto Sans", sans-serif; font-size: 10pt; color: #d0d3d8; }
 QMainWindow, QWidget#central, QWidget#page, QScrollArea, QScrollArea > QWidget > QWidget { background: #16171a; }
 QFrame#bar { background: #1e2024; border-bottom: 1px solid #2b2e34; }
+QFrame#side { background: #1e2024; border-left: 1px solid #2b2e34; }
+QListWidget { background: transparent; border: 0; outline: 0; }
+QListWidget::item { padding: 6px 8px; border-left: 2px solid transparent; }
+QListWidget::item:hover { background: #26292e; }
+QListWidget::item:selected { background: #2e3238; border-left: 2px solid #f2a93b; color: #d0d3d8; }
+QPushButton#side:checked { background: #3a3f48; }
 QLabel#title { font-size: 13pt; font-weight: 600; }
 QLabel#h2 { font-size: 11pt; font-weight: 600; padding-top: 10px; }
 QLabel#dim { color: #7c818b; }

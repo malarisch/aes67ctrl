@@ -6,7 +6,7 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
 from .devices import (ONO_AES50_LINK, ONO_CLK_ACTIVE, ONO_CLK_SOURCE, ONO_DEVMGR, ONO_PTP_GM, ONO_PTP_LOCKED,
                       ONO_PTP_ROLE, ONO_ROOT, ONO_RX_BLOCK, ONO_TX_BLOCK, Box, Node)
-from .oca import BASIC, BLOCK, MATRIX, MEDIA_CLOCK, OCA_PORT, STATUS, SWITCH, Oca, level
+from .oca import BASIC, BLOCK, MATRIX, MEDIA_CLOCK, OCA_PORT, STATUS, SWITCH, TEMPERATURE, Oca, level
 
 
 # ------------------------------------------------------- what a device is made of
@@ -33,6 +33,7 @@ class Probe:
         self.usb = None             # node with a USB interface of a settable size: [object number, channels,
                                     # fewest, most] (OcaUint8Actuator "UsbChannels" of its "Routing" block)
         self.panels = []            # (role of a block, [[object number, role, class], ..]) for the Device page
+        self.temps = []             # object numbers of the temperature sensors in those blocks
         self.choices = {}           # object number of an OcaSwitch -> [names of its positions, which are enabled]
         self.open = 0               # questions without an answer yet
         if oca:
@@ -127,6 +128,8 @@ class Probe:
         if block != "Build":                # that one is the line at the bottom of the window
             self.panels.append((block, items))
         for ono, cid in found:
+            if cid == TEMPERATURE:
+                self.temps.append(ono)
             if cid == MEDIA_CLOCK:          # OcaMediaClock3.GetCurrentRate: nominal rate first
                 self.ask(ono, 3, 3, self.got_rate)
             if cid not in BASIC:
@@ -175,6 +178,7 @@ class Link(QObject):
         self.hold = {}                  # object number -> time of the last own change
         self.name = ""                  # as the device calls itself
         self.ptp = {"role": "", "locked": False, "gm": ""}
+        self.temp = {}                  # object number of a temperature sensor -> degrees, None while it has no reading
         self.clk = {"source": None, "active": None, "link": {}}     # stage box with AES50: the audio clock
         self.clk_hold = 0.0
         self.values = {}                # object number -> (value, min, max) of the plain values (Probe.panels)
@@ -239,6 +243,11 @@ class Link(QObject):
         o.get(ONO_PTP_ROLE, "s", lambda s: self.ptp.update(role=s))
         o.get(ONO_PTP_LOCKED, "?", lambda b: self.ptp.update(locked=b))
         o.get(ONO_PTP_GM, "s", lambda s: self.ptp.update(gm=s))
+        for ono in self.dev.probe.temps:    # OcaSensor.GetReadingState: 1 = valid; then the reading
+            valid = {}
+            o.get(ono, "B", lambda state, valid=valid: valid.update(ok=state == 1), level=3, index=1)
+            o.get_range(ono, "f", lambda t, _lo, _hi, ono=ono, valid=valid:
+                        self.temp.update({ono: t if valid.get("ok", True) else None}), level=4)
         ports = self.dev.clock_ports() if self.watched else 0
         if ports:
             o.get(ONO_CLK_SOURCE, "B", self.got_clock_source)

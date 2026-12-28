@@ -33,8 +33,8 @@ after a download. Take the quarantine mark off once:
 
     aes67ctrl [-n] [host[:port] ...]
 
-All devices found are connected; more can be given as arguments or typed into
-the address field. `-n`: no mDNS, only the devices given.
+All devices found are connected; more can be given as arguments or typed in
+under the list of devices at the right. `-n`: no mDNS, only the devices given.
 
     aes67ctrl bt host[:port] command ...
 

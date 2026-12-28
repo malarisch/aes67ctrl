@@ -9,6 +9,7 @@ OCA_PORT = 65000
 
 # AES70 classes
 BLOCK, MEDIA_CLOCK, MATRIX = (1, 1, 3), (1, 2, 15), (1, 1, 5)
+TEMPERATURE = (1, 1, 2, 5)          # OcaTemperatureSensor: degrees Celsius, property 4.1 with its range
 SWITCH = (1, 1, 1, 4)               # OcaSwitch: one of a few positions, which the device names (GetPositionNames)
 # the basic actuators and sensors (value is property 5.1): class -> (value type, writable, Get returns value, min, max)
 BASIC = {(1, 1, 1, 1, 1): ("?", True, False), (1, 1, 1, 1, 4): ("i", True, True), (1, 1, 1, 1, 6): ("B", True, True),

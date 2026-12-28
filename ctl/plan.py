@@ -262,7 +262,9 @@ def plan(devs, new, repack=False):
             # nothing plays share one (with one that is there, if there is one): Box.net_rx()
             stay = [(outs, r["ids"][pos]) for outs, pos in entries if pos is not None and "ids" in r]
             come = [outs for outs, pos in entries if pos is None]
-            channels += (len({c for _outs, c in stay}) + sum(1 for outs in come if outs)
+            shared = [c for _outs, c in stay]      # one that plays now leaves the channel it shared
+            channels += (len({c for _outs, c in stay}) + sum(1 for outs, c in stay if outs and shared.count(c) > 1)
+                         + sum(1 for outs in come if outs)
                          + (any(not outs for outs in come) and all(outs for outs, _c in stay)))
             if not (same and len(entries) == len(r["feeds"])
                     and all(pos == i and outs == sorted(r["feeds"][i]) for i, (outs, pos) in enumerate(entries))):
