@@ -129,8 +129,13 @@ class Dsp:
         self.link, self.oca = link, link.oca
         self.strips = [{"ono": ono, "role": role, "side": role.split()[0], "elems": [], "follows": None}
                        for ono, cid, role in members if cid == BLOCK]
-        self.groups = {role[:-4].replace("Output", "Out").replace("Input", "In"): ono        # side -> its link group
-                       for ono, cid, role in members if cid == GROUP and role.endswith("Link")}
+        # Link groups, the first member the master. A node has one per side, for its two strips; a stage box one
+        # per strip ("<role of the strip> Link"), of the strips that run the chain of that one.
+        by_role = {s["role"]: s["ono"] for s in self.strips}
+        links = [(role[:-4].strip(), ono) for ono, cid, role in members if cid == GROUP and role.endswith("Link")]
+        self.groups = {name.replace("Output", "Out").replace("Input", "In"): ono          # side -> its link group
+                       for name, ono in links if name not in by_role}
+        self.masters = {by_role[name]: ono for name, ono in links if name in by_role}     # strip -> its link group
         self.ono = {role: ono for ono, _cid, role in members}
         self.linked = {}                # side -> [object number of the master strip, of the one that follows]
         self.status = {"budget": 0.0, "load": 0.0, "load_max": 100.0, "late": 0, "fir_free": 0,
@@ -175,6 +180,8 @@ class Dsp:
         self.ask(o.get("Stored", 0), 5, 1, "B", False, lambda v, _lo, _hi: st.update(stored=bool(v)))
         for side, ono in self.groups.items():
             self.oca.call(ono, 3, 1, cb=lambda status, p, side=side: self.got_link(side, status, p))
+        for master, ono in self.masters.items():
+            self.oca.call(ono, 3, 1, cb=lambda status, p, master=master: self.got_followers(master, status, p))
         for s in self.strips:
             self.oca.call(s["ono"], 3, 5, cb=lambda status, p, s=s: self.got_members(s, status, p, everything))
 
@@ -187,6 +194,18 @@ class Dsp:
         for s in self.strips:
             if s["side"] == side:
                 s["follows"] = pair[0] if len(pair) == 2 and s["ono"] == pair[1] else None
+
+    def got_followers(self, master, status, p):
+        """The group of a strip: itself, then the strips that run its chain; empty without any."""
+        if status or len(p) < 2 or not self.link.fresh(self.masters[master]):
+            return
+        n = struct.unpack(">H", p[:2])[0]
+        mine = list(struct.unpack(f">{n}I", p[2:2 + 4 * n]))[1:] if len(p) >= 2 + 4 * n else []
+        for s in self.strips:
+            if s["ono"] in mine:
+                s["follows"] = master
+            elif s["follows"] == master:
+                s["follows"] = None
 
     def got_members(self, strip, status, p, everything=True):
         """OcaBlock.GetActionObjects: the chain in its order. Elements that are known keep their values."""
@@ -243,8 +262,8 @@ class Dsp:
         """Callback for a command: says what the device refused, reads the state again."""
         def cb(status, p):
             if status:
-                why = {16: "no room for it: the CPU budget, the 12 places of the strip or the FIR filters are used up",
-                       9: "the strip follows another one"}.get(status, STATUS.get(status, f"status {status}"))
+                why = {16: "no room for it: the budget, the 12 places of the strip or the FIR filters are used up",
+                       9: "the strip follows another one, or others follow it"}.get(status, STATUS.get(status, f"status {status}"))
                 self.link.say(f"{what}: {why}")
             elif then:
                 then(p)
@@ -343,6 +362,18 @@ class Dsp:
             return
         self.linked[side] = pair
         self.command(self.groups[side], 3, 2, struct.pack(f">H{len(pair)}I", len(pair), *pair), "link")
+
+    def follow(self, strip, master=None):
+        """A strip of a stage box runs the chain of `master` (OcaGroup.AddMember of the master's group) or, None,
+        its own again, a copy of that chain (RemoveMember)."""
+        old = strip["follows"]
+        if master == old or (master or old) not in self.masters:
+            return
+        strip["follows"] = master
+        if master:
+            strip["elems"] = []
+        self.command(self.masters[master or old], 3, 3 if master else 4, struct.pack(">I", strip["ono"]),
+                     "link" if master else "unlink")
 
     def load_fir(self, e, taps):
         e["taps"] = list(taps)

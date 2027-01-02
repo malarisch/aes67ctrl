@@ -374,6 +374,8 @@ class Box(Device):
         # MADI ports: state of the receiver, settings, and the widgets of the page while it is shown
         self.madi = [{"locked": False, "channels": 0, "rate": 0, "errors": 0, "losses": 0, "sfp": False, "light": False,
                       "tx": True, "tx64": True, "optical": False, "w": None} for _ in range(self.L["madi"])]
+        # signal processing of the LO / MI card (AD1941): a "Processing" block as the one of a node, with fixed chains
+        self.dsp = Dsp(link, probe.dsp) if probe.dsp else None
 
     def shape(self):
         return self.L
@@ -557,6 +559,7 @@ class Box(Device):
         """One page for what the box has of preamps and of outputs with a level (output card of the RN300),
         one for its MADI ports."""
         madi = [("MADI", scrolled(self.madi_page()))] if self.madi else []
+        madi += [("DSP", DspPage(self.dsp))] if self.dsp else []
         if not self.L["inputs"] and not self.out:
             return madi
         page = page_widget()
@@ -731,6 +734,8 @@ class Box(Device):
             for key, (k, fmt) in list(MADI_STATE.items()) + [(key, (k, "?")) for key, (k, _text) in MADI_SWITCHES.items()]:
                 ono = ONO_MADI + 100 * p + k
                 o.get(ono, fmt, lambda x, m=m, ono=ono, key=key: self.got_madi(m, ono, key, x))
+        if pages and self.dsp:
+            self.dsp.poll()
         self.poll_streams()
 
     def got_routing(self, group, text):

@@ -361,7 +361,14 @@ class DspPage(QWidget):
         v.addWidget(self.plot, 1)
 
         self.head = label("", "dim")
-        v.addWidget(self.head)
+        self.follow = QComboBox()                   # stage box: any strip can run the chain of another one
+        self.follow.setToolTip("The strip runs its own chain, or the one of another strip")
+        self.follow.activated.connect(self.set_follow)
+        self.follow.setVisible(bool(dsp.masters))
+        line = QHBoxLayout()
+        line.addWidget(self.head, 1)
+        line.addWidget(self.follow)
+        v.addLayout(line)
         inner = page_widget()
         self.row = QHBoxLayout(inner)
         self.row.setContentsMargins(0, 0, 0, 0)
@@ -427,8 +434,20 @@ class DspPage(QWidget):
             self.head.setText(f"{self.cur['role']} is linked: it runs the chain of {real['role']}, shown here")
         elif d.linked.get(self.cur["side"]):
             self.head.setText(f"Chain of {real['role']}, also run by the strip linked to it")
+        elif any(s["follows"] == self.cur["ono"] for s in self.strips):
+            also = ", ".join(s["role"] for s in self.strips if s["follows"] == self.cur["ono"])
+            self.head.setText(f"Chain of {real['role']}, also run by {also}")
         else:
             self.head.setText(f"Chain of {real['role']}")
+        if d.masters:           # what the chosen strip can follow: a strip that follows none itself; none while it is followed
+            led = any(s["follows"] == self.cur["ono"] for s in self.strips)
+            items = [("own chain", None)] + [(f"chain of {s['role']}", s["ono"]) for s in self.strips
+                                             if s is not self.cur and not s["follows"] and not led]
+            if [self.follow.itemText(i) for i in range(self.follow.count())] != [t for t, _ono in items]:
+                self.follow.clear()
+                for text, ono in items:
+                    self.follow.addItem(text, ono)
+            self.follow.setCurrentIndex(max(self.follow.findData(self.cur["follows"]), 0))
         self.plot.chain, self.plot.sel = chain, self.sel
         self.show_values()
 
@@ -598,6 +617,15 @@ class DspPage(QWidget):
         return frame
 
     # ---- page -> device
+    def set_follow(self, index):
+        master = self.follow.itemData(index)
+        if master and self.cur["elems"] and QMessageBox.question(
+                self, "Link", f"{self.cur['role']} will run the chain of {self.dsp.strip(master)['role']}. Its own "
+                f"chain ({len(self.cur['elems'])} elements) is lost. Link them?") != QMessageBox.StandardButton.Yes:
+            return self.refresh()
+        self.dsp.follow(self.cur, master)
+        self.refresh()
+
     def set_link(self, side, on):
         d = self.dsp
         mine = [s for s in self.strips if s["side"] == side]
